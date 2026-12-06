@@ -24,6 +24,17 @@ fn bip143_native_p2wpkh() {
             .as_slice(),
         hex("c37af31116d1b27caf68aae9e3ac82f1477929014d5b917657d0eb49478cb670")
     );
+    let details = sighashlab::sighash::explain_segwit_v0(&tx, 1, &script, 600_000_000, 1).unwrap();
+    assert_eq!(
+        details.preimage.unwrap(),
+        hex(concat!(
+            "0100000096b827c8483d4e9b96712b6713a7b68d6e8003a781feba36c31143470b4efd37",
+            "52b0a642eea2fb7ae638c36f6252b6750293dbe574a806984b8e4d8548339a3b",
+            "ef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a01000000",
+            "1976a9141d0f172a0ecb48aee1be1f2687d2963ae33f71a188ac0046c32300000000ffffffff",
+            "863ef3e1a92afbfdb97f31ad0fc7683ee943e9abcf2501590ff8f6551f47e5e51100000001000000"
+        ))
+    );
     assert!(segwit_v0(&tx, 2, &script, 600_000_000, 1).is_err());
 }
 
@@ -92,6 +103,15 @@ fn bip341_key_path_vectors() {
             let digest =
                 sighashlab::sighash::taproot_key_path(&tx, index, &prevouts, hash_type, None)
                     .unwrap();
+            let details = sighashlab::sighash::explain_taproot_key_path(
+                &tx, index, &prevouts, hash_type, None,
+            )
+            .unwrap();
+            assert_eq!(
+                &details.preimage.unwrap()[64..],
+                hex(input["intermediary"]["sigMsg"].as_str().unwrap()),
+                "input {index}"
+            );
             assert_eq!(
                 ::hex::encode(digest),
                 input["intermediary"]["sigHash"].as_str().unwrap(),

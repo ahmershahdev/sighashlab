@@ -1,5 +1,75 @@
-use crate::{Transaction, TxOut};
+use crate::{FieldKind, Transaction, TxOut, WireField};
 use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Algorithm {
+    Legacy,
+    SegwitV0,
+    Taproot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HashMode {
+    base: u32,
+    anyone_can_pay: bool,
+}
+
+impl HashMode {
+    fn from_type(hash_type: u32) -> Self {
+        Self {
+            base: hash_type & 0x1f,
+            anyone_can_pay: hash_type & 0x80 != 0,
+        }
+    }
+
+    fn all_outputs(self) -> bool {
+        !matches!(self.base, 2 | 3)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SignatureHash {
+    pub digest: [u8; 32],
+    pub preimage: Option<Vec<u8>>,
+    algorithm: Algorithm,
+    index: usize,
+    mode: HashMode,
+}
+
+impl SignatureHash {
+    pub fn hash_function(&self) -> &'static str {
+        match (self.algorithm, self.preimage.is_some()) {
+            (_, false) => "legacy_single_constant",
+            (Algorithm::Taproot, true) => "tagged_sha256",
+            _ => "double_sha256",
+        }
+    }
+
+    /// Reports commitments to original wire fields, including fields covered through subhashes.
+    pub fn commits_to(&self, field: &WireField) -> bool {
+        use FieldKind::*;
+        if self.preimage.is_none() {
+            return false;
+        }
+        let current = field.index == Some(self.index);
+        match field.kind {
+            Version | LockTime => true,
+            InputCount => self.algorithm == Algorithm::Legacy && !self.mode.anyone_can_pay,
+            PreviousTxid | PreviousVout => current || !self.mode.anyone_can_pay,
+            Sequence => {
+                current
+                    || (!self.mode.anyone_can_pay
+                        && (self.algorithm == Algorithm::Taproot || self.mode.all_outputs()))
+            }
+            OutputCount => self.algorithm == Algorithm::Legacy && self.mode.all_outputs(),
+            OutputValue | ScriptPubkeyLength | ScriptPubkey => {
+                self.mode.all_outputs() || (self.mode.base == 3 && current)
+            }
+            WitnessMarker | WitnessFlag | ScriptSigLength | ScriptSig | WitnessCount
+            | WitnessItemLength | WitnessItem => false,
+        }
+    }
+}
 
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(Sha256::digest(bytes)).into()
@@ -38,12 +108,23 @@ pub fn segwit_v0(
     value: u64,
     hash_type: u32,
 ) -> Result<[u8; 32], &'static str> {
+    Ok(explain_segwit_v0(tx, input_index, script_code, value, hash_type)?.digest)
+}
+
+pub fn explain_segwit_v0(
+    tx: &Transaction,
+    input_index: usize,
+    script_code: &[u8],
+    value: u64,
+    hash_type: u32,
+) -> Result<SignatureHash, &'static str> {
     let input = tx
         .inputs
         .get(input_index)
         .ok_or("input index out of range")?;
-    let base = hash_type & 0x1f;
-    let anyone_can_pay = hash_type & 0x80 != 0;
+    let mode = HashMode::from_type(hash_type);
+    let base = mode.base;
+    let anyone_can_pay = mode.anyone_can_pay;
     let mut prevouts = Vec::new();
     let mut sequences = Vec::new();
     let mut outputs = Vec::new();
@@ -53,12 +134,12 @@ pub fn segwit_v0(
             prevouts.extend(item.previous_output_index.to_le_bytes());
         }
     }
-    if !anyone_can_pay && base != 2 && base != 3 {
+    if !anyone_can_pay && mode.all_outputs() {
         for item in &tx.inputs {
             sequences.extend(item.sequence.to_le_bytes());
         }
     }
-    if base != 2 && base != 3 {
+    if mode.all_outputs() {
         for item in &tx.outputs {
             output_bytes(item, &mut outputs);
         }
@@ -94,7 +175,13 @@ pub fn segwit_v0(
     preimage.extend(outputs_hash);
     preimage.extend(tx.lock_time.to_le_bytes());
     preimage.extend(hash_type.to_le_bytes());
-    Ok(hash(&preimage))
+    Ok(SignatureHash {
+        digest: hash(&preimage),
+        preimage: Some(preimage),
+        algorithm: Algorithm::SegwitV0,
+        index: input_index,
+        mode,
+    })
 }
 
 fn outpoint(input: &crate::TxIn, bytes: &mut Vec<u8>) {
@@ -150,16 +237,32 @@ pub fn legacy(
     script_code: &[u8],
     hash_type: u32,
 ) -> Result<[u8; 32], &'static str> {
+    Ok(explain_legacy(tx, index, script_code, hash_type)?.digest)
+}
+
+pub fn explain_legacy(
+    tx: &Transaction,
+    index: usize,
+    script_code: &[u8],
+    hash_type: u32,
+) -> Result<SignatureHash, &'static str> {
     let input = tx.inputs.get(index).ok_or("input index out of range")?;
-    let base = hash_type & 0x1f;
+    let mode = HashMode::from_type(hash_type);
+    let base = mode.base;
     if base == 3 && index >= tx.outputs.len() {
         let mut one = [0; 32];
         one[0] = 1;
-        return Ok(one);
+        return Ok(SignatureHash {
+            digest: one,
+            preimage: None,
+            algorithm: Algorithm::Legacy,
+            index,
+            mode,
+        });
     }
     let script = strip_code_separators(script_code);
     let mut bytes = tx.version.to_le_bytes().to_vec();
-    if hash_type & 0x80 != 0 {
+    if mode.anyone_can_pay {
         bytes.push(1);
         outpoint(input, &mut bytes);
         script_bytes(&script, &mut bytes);
@@ -196,7 +299,13 @@ pub fn legacy(
     }
     bytes.extend(tx.lock_time.to_le_bytes());
     bytes.extend(hash_type.to_le_bytes());
-    Ok(hash(&bytes))
+    Ok(SignatureHash {
+        digest: hash(&bytes),
+        preimage: Some(bytes),
+        algorithm: Algorithm::Legacy,
+        index,
+        mode,
+    })
 }
 
 /// Supply spent outputs in input order and include the annex prefix byte if present.
@@ -207,6 +316,16 @@ pub fn taproot_key_path(
     hash_type: u8,
     annex: Option<&[u8]>,
 ) -> Result<[u8; 32], &'static str> {
+    Ok(explain_taproot_key_path(tx, index, prevouts, hash_type, annex)?.digest)
+}
+
+pub fn explain_taproot_key_path(
+    tx: &Transaction,
+    index: usize,
+    prevouts: &[TxOut],
+    hash_type: u8,
+    annex: Option<&[u8]>,
+) -> Result<SignatureHash, &'static str> {
     let input = tx.inputs.get(index).ok_or("input index out of range")?;
     if prevouts.len() != tx.inputs.len() {
         return Err("expected one spent output per input");
@@ -217,8 +336,9 @@ pub fn taproot_key_path(
     if annex.is_some_and(|bytes| bytes.first() != Some(&0x50)) {
         return Err("invalid annex prefix");
     }
-    let base = hash_type & 3;
-    let anyone_can_pay = hash_type & 0x80 != 0;
+    let mode = HashMode::from_type(u32::from(hash_type));
+    let base = mode.base;
+    let anyone_can_pay = mode.anyone_can_pay;
     let mut message = vec![0, hash_type];
     message.extend(tx.version.to_le_bytes());
     message.extend(tx.lock_time.to_le_bytes());
@@ -237,7 +357,7 @@ pub fn taproot_key_path(
             message.extend(Sha256::digest(data));
         }
     }
-    if base < 2 {
+    if mode.all_outputs() {
         let mut outputs = Vec::new();
         for output in &tx.outputs {
             output_bytes(output, &mut outputs);
@@ -272,9 +392,15 @@ pub fn taproot_key_path(
         message.extend(Sha256::digest(bytes));
     }
     let tag = Sha256::digest(b"TapSighash");
-    let mut digest = Sha256::new();
-    digest.update(tag);
-    digest.update(tag);
-    digest.update(message);
-    Ok(digest.finalize().into())
+    let mut preimage = Vec::with_capacity(64 + message.len());
+    preimage.extend(tag);
+    preimage.extend(tag);
+    preimage.extend(message);
+    Ok(SignatureHash {
+        digest: Sha256::digest(&preimage).into(),
+        preimage: Some(preimage),
+        algorithm: Algorithm::Taproot,
+        index,
+        mode,
+    })
 }
