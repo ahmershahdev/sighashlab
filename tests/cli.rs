@@ -9,6 +9,12 @@ fn command_line_decodes_transaction_and_reports_bad_arguments() {
             .unwrap()
     };
     let sample = "01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000";
+    let version = run(&["--version"]);
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        concat!("sighashlab ", env!("CARGO_PKG_VERSION"))
+    );
     let decoded = run(&[sample]);
     assert!(decoded.status.success());
     assert!(String::from_utf8_lossy(&decoded.stdout).contains("value: 50000"));

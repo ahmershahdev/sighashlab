@@ -1,8 +1,16 @@
 # SighashLab Wiki
 
+![SighashLab logo](https://raw.githubusercontent.com/ahmershahdev/sighashlab/main/docs/assets/sighashlab-mark.png)
+
+![SighashLab transaction inspector](https://raw.githubusercontent.com/ahmershahdev/sighashlab/main/docs/assets/transaction-workbench.png)
+
 SighashLab is a local Bitcoin protocol workbench for regtest and signet. Use it to inspect transactions and blocks, calculate signature hashes, verify standard spends, and experiment with child-pays-for-parent (CPFP) selection.
 
-## Start the workbench
+## Download and start
+
+Get the Windows x64 bundle from [GitHub Releases](https://github.com/ahmershahdev/sighashlab/releases/latest). Extract the ZIP, run `Start-SighashLab.cmd`, and open http://127.0.0.1:4173. Keep the terminal open while the workbench is running.
+
+### Build from source
 
 With stable Rust and Node.js 22.12 or newer installed, run these commands from the repository root:
 
@@ -25,6 +33,8 @@ Open http://127.0.0.1:4173. You can also install the site as a desktop web app f
 | Block templates | Candidate IDs, fees, weights, parent IDs, and a weight limit | Selected transactions in dependency order, fee, and weight |
 
 Use **Load example** to try transaction decoding, verification, block decoding, or CPFP selection. Transaction IDs display in conventional order. Sighash digests display in raw digest order.
+
+![CPFP workspace showing parent and child in block order](https://raw.githubusercontent.com/ahmershahdev/sighashlab/main/docs/assets/cpfp-workbench.png)
 
 ## Verify and contribute
 

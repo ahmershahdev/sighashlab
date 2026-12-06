@@ -11,9 +11,15 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
-    let hex = args.next().ok_or("usage: sighashlab <transaction-hex>")?;
+    let hex = args
+        .next()
+        .ok_or("usage: sighashlab <transaction-hex> | --serve | --version")?;
     if args.next().is_some() {
-        return Err("usage: sighashlab <transaction-hex>".into());
+        return Err("usage: sighashlab <transaction-hex> | --serve | --version".into());
+    }
+    if hex == "--version" {
+        println!("sighashlab {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
     }
     if hex == "--serve" {
         return web::serve();
