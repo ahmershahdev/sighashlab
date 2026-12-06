@@ -1,0 +1,50 @@
+name: Check
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --locked --json --output-path target/rust-coverage.json
+      - run: cargo llvm-cov report --summary-only
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run test:coverage
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            target/rust-coverage.json
+            web/coverage/
+      - name: Cross-check with Bitcoin Core regtest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=32.1
+          archive="bitcoin-${version}-x86_64-linux-gnu.tar.gz"
+          base="https://bitcoincore.org/bin/bitcoin-core-${version}"
+          curl --retry 3 -fsSLO "$base/$archive"
+          curl --retry 3 -fsSLO "$base/SHA256SUMS"
+          grep -F " $archive" SHA256SUMS | sha256sum --check
+          tar -xzf "$archive"
+          cargo build --locked
+          ./target/debug/sighashlab --serve &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127.0.0.1:4173/
+          node scripts/regtest.mjs "./bitcoin-${version}/bin"
