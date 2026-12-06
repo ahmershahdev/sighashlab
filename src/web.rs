@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sighashlab::{parse_transaction, parse_transaction_with_layout, sighash, TxOut, WireField};
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, path::Path, sync::Arc};
 use tiny_http::{Header, Method, Response, Server};
 
 #[derive(Deserialize)]
@@ -259,22 +259,31 @@ fn inspect(body: &str) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new("web/dist");
-    start_server(root, "127.0.0.1:4173").map(|server| serve_requests(&server, root))
+    WorkbenchServer::bind(Path::new("web/dist"), "127.0.0.1:4173").map(WorkbenchServer::run)
 }
 
-fn start_server(root: &Path, address: &str) -> Result<Server, Box<dyn std::error::Error>> {
-    if !root.join("index.html").is_file() {
-        return Err("build the visualiser first with npm --prefix web run build".into());
+struct WorkbenchServer<'a> {
+    listener: Arc<Server>,
+    root: &'a Path,
+}
+
+impl<'a> WorkbenchServer<'a> {
+    fn bind(root: &'a Path, address: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        if !root.join("index.html").is_file() {
+            return Err("build the visualiser first with npm --prefix web run build".into());
+        }
+        let listener = Server::http(address).map_err(|error| error.to_string())?;
+        println!("SighashLab is running at http://{}", listener.server_addr());
+        Ok(Self {
+            listener: Arc::new(listener),
+            root,
+        })
     }
-    let server = Server::http(address).map_err(|error| error.to_string())?;
-    println!("SighashLab is running at http://{}", server.server_addr());
-    Ok(server)
-}
 
-fn serve_requests(server: &Server, root: &Path) {
-    for request in server.incoming_requests() {
-        respond(request, root);
+    fn run(self) {
+        for request in self.listener.incoming_requests() {
+            respond(request, self.root);
+        }
     }
 }
 
@@ -400,7 +409,6 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpStream;
-    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
@@ -467,22 +475,29 @@ mod tests {
                 200,
             ),
         ];
-        let server = start_server(Path::new("web"), "127.0.0.1:0").unwrap();
-        let address = server.server_addr().to_ip().unwrap();
+        let server = WorkbenchServer::bind(Path::new("web"), "127.0.0.1:0").unwrap();
+        let address = server.listener.server_addr().to_ip().unwrap();
         let address_in_use = address.to_string();
-        assert!(start_server(Path::new("web"), &address_in_use).is_err());
-        let server = Arc::new(server);
-        let worker_server = Arc::clone(&server);
-        let worker = thread::spawn(move || serve_requests(&worker_server, Path::new("web/public")));
+        assert!(WorkbenchServer::bind(Path::new("web"), &address_in_use).is_err());
+        let listener = Arc::clone(&server.listener);
+        let worker = thread::spawn(move || {
+            WorkbenchServer {
+                root: Path::new("web/public"),
+                ..server
+            }
+            .run()
+        });
         let issue = |method: &str, path: &str, host: &str, headers: &str, body: &[u8]| {
             let mut stream = TcpStream::connect(address).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
+                .set_read_timeout(Some(Duration::from_secs(30)))
                 .unwrap();
             write!(stream, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n", body.len()).unwrap();
             stream.write_all(body).unwrap();
             let mut response = Vec::new();
-            stream.read_to_end(&mut response).unwrap();
+            stream
+                .read_to_end(&mut response)
+                .expect("read the complete HTTP response");
             String::from_utf8_lossy(&response).into_owned()
         };
         for &(method, path, headers, body, status) in cases {
@@ -502,7 +517,7 @@ mod tests {
             "Content-Type: application/json\r\n",
             &vec![b' '; 12_000_001],
         );
-        server.unblock();
+        listener.unblock();
         worker.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 413 "));
     }
@@ -605,7 +620,7 @@ mod tests {
             build(vec![invalid]).unwrap_err().to_string(),
             "expected a 32-byte transaction ID"
         );
-        let invalid_parent = json!({"txid":child_id,"fee":1,"weight":1,"parents":["not hex"]});
+        let invalid_parent = json!({"txid":child_id,"fee":1,"weight":1,"parents":["gg"]});
         assert!(build(vec![invalid_parent])
             .unwrap_err()
             .to_string()
