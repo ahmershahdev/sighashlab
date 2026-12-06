@@ -284,4 +284,13 @@ fn single_without_a_matching_output_distinguishes_the_three_algorithms() {
         sighash::explain_taproot_key_path(&tx, usize::MAX, &spent, 0, None).unwrap_err(),
         "input index out of range"
     );
+    let missing_input = tx.inputs.len();
+    assert_eq!(
+        sighash::taproot_key_path(&tx, missing_input, &spent, 0, None),
+        Err("input index out of range")
+    );
+    assert_eq!(
+        sighash::legacy(&tx, missing_input, &[0x51], 1),
+        Err("input index out of range")
+    );
 }

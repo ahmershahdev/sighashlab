@@ -605,6 +605,11 @@ mod tests {
             build(vec![invalid]).unwrap_err().to_string(),
             "expected a 32-byte transaction ID"
         );
+        let invalid_parent = json!({"txid":child_id,"fee":1,"weight":1,"parents":["not hex"]});
+        assert!(build(vec![invalid_parent])
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid character"));
         let zero_weight = json!({"txid":child_id,"fee":1,"weight":0,"parents":[]});
         assert!(build(vec![zero_weight])
             .unwrap_err()
