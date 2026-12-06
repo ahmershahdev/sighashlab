@@ -430,10 +430,10 @@ mod tests {
     fn code_separators_inside_pushes_and_malformed_tails_are_preserved() {
         for tail in [&[77, 1][..], &[76, 2, 0xab]] {
             let mut script = vec![
-                0xab, 76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab, 0xab,
+                0xab, 1, 0xab, 76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab, 0xab,
             ];
             script.extend(tail);
-            let mut expected = vec![76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab];
+            let mut expected = vec![1, 0xab, 76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab];
             expected.extend(tail);
             assert_eq!(strip_code_separators(&script), expected);
         }

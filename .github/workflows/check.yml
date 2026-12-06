@@ -30,8 +30,8 @@ jobs:
           path: |
             target/rust-coverage.json
             web/coverage/
-      - name: Enforce full Rust line coverage
-        run: cargo llvm-cov report --summary-only --show-missing-lines --fail-under-lines 100
+      - name: Enforce full Rust line and function coverage
+        run: cargo llvm-cov report --summary-only --show-missing-lines --fail-under-lines 100 --fail-under-functions 100
       - name: Cross-check with Bitcoin Core regtest
         shell: bash
         run: |

@@ -475,6 +475,10 @@ mod tests {
                 200,
             ),
         ];
+        let missing_build = WorkbenchServer::bind(Path::new("web/public"), "127.0.0.1:0");
+        assert!(
+            matches!(missing_build, Err(error) if error.to_string().contains("build the visualiser first"))
+        );
         let server = WorkbenchServer::bind(Path::new("web"), "127.0.0.1:0").unwrap();
         let address = server.listener.server_addr().to_ip().unwrap();
         let address_in_use = address.to_string();
@@ -573,6 +577,50 @@ mod tests {
                 inspect(&request.to_string()).unwrap_err().to_string(),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn api_rejects_malformed_hex_and_spent_output_data() {
+        let tx = "01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000";
+        assert!(inspect(r#"{"hex":"gg"}"#).is_err());
+        assert!(inspect(r#"{"hex":"00","explain":true}"#).is_err());
+        let cases = [
+            (
+                json!({"verify":[{"value":"x","script":"51"}]}),
+                "invalid digit",
+            ),
+            (
+                json!({"verify":[{"value":"1","script":"gg"}]}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"legacy","index":0,"script":"gg","hash_type":1}}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":0,"script":"gg","value":"1","hash_type":1}}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":0,"script":"51","value":"x","hash_type":1}}),
+                "invalid digit",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[{"value":"x","script":"51"}],"hash_type":0}}),
+                "invalid digit",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[{"value":"1","script":"51"}],"hash_type":0,"annex":"gg"}}),
+                "Invalid character",
+            ),
+        ];
+        for (mut request, expected) in cases {
+            request["hex"] = json!(tx);
+            assert!(inspect(&request.to_string())
+                .unwrap_err()
+                .to_string()
+                .contains(expected));
         }
     }
 
