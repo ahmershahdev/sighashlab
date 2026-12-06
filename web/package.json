@@ -1,0 +1,22 @@
+{
+  "name": "sighashlab-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test:e2e": "playwright test",
+    "test:coverage": "node scripts/coverage.mjs"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "monocart-coverage-reports": "^3.3.1",
+    "typescript": "~5.9.0",
+    "vite": "^7.0.0"
+  }
+}

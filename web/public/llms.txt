@@ -1,0 +1,9 @@
+# SighashLab
+
+> A local Bitcoin protocol workbench for inspecting raw transactions and blocks, calculating signature hashes, verifying standard spends, and selecting CPFP packages on regtest and signet.
+
+## Documentation
+
+- [Workbench guide](/llms.md): Setup, inputs, outputs, and verification.
+- [Full documentation](/llms-full.txt): A self-contained guide for offline reference.
+- [Source and issue tracker](https://github.com/ahmershahdev/sighashlab): Rust library and browser UI.

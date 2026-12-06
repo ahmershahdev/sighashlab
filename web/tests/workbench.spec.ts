@@ -1,0 +1,218 @@
+import { expect, test as base } from '@playwright/test';
+import { readFile, writeFile } from 'node:fs/promises';
+
+const test = base.extend<{ collectCoverage: void }>({
+  collectCoverage: [async ({ page }, use, testInfo) => {
+    if (!process.env.SIGHASHLAB_BROWSER_COVERAGE) return use();
+    await page.coverage.startJSCoverage({ resetOnNavigation: false });
+    try {
+      await use();
+    } finally {
+      const coverage = await page.coverage.stopJSCoverage();
+      await writeFile(testInfo.outputPath('browser-coverage.json'), JSON.stringify(coverage));
+    }
+  }, { auto: true }],
+});
+
+test('transaction decoding, hashing, copying, and spend verification', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('50,000 sat')).toBeVisible();
+  await page.getByLabel('Operation').selectOption('digest');
+  await page.getByRole('button', { name: 'Calculate digest' }).click();
+  await page.getByRole('button', { name: 'Copy value' }).click();
+  await expect(page.getByText('Copied', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[a-f\d]{64}$/);
+  await page.getByLabel('Operation').selectOption('verify');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Verify inputs' }).click();
+  await expect(page.getByText('1 input verified')).toBeVisible();
+});
+
+test('block and CPFP tools run on the same page', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Blocks', exact: true }).click();
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Decode block' }).click();
+  await expect(page.getByText('2009-01-03T18:15:05.000Z')).toBeVisible();
+  await page.getByRole('button', { name: 'Block templates' }).click();
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Build template' }).click();
+  await expect(page.getByText('2,200 sat')).toBeVisible();
+  await expect(page.locator('.tx-order li')).toHaveText(['01'.repeat(32), '02'.repeat(32)]);
+  await expect(page).toHaveURL('http://127.0.0.1:4173/');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('dropdown caret stays at the same right edge and theme persists', async ({ page }) => {
+  test.setTimeout(90_000);
+  for (const width of [360, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/');
+    const theme = page.getByRole('combobox', { name: 'Theme' });
+    const caret = () => theme.evaluate(element => {
+      const style = getComputedStyle(element, '::picker-icon');
+      return { position: style.position, end: style.insetInlineEnd, width: style.inlineSize, shape: style.clipPath };
+    });
+    const before = await caret();
+    expect(before.position).toBe('absolute');
+    expect(parseFloat(before.end)).toBeGreaterThan(0);
+    expect(parseFloat(before.width)).toBeGreaterThan(0);
+    await theme.click();
+    await expect.poll(async () => (await caret()).shape).not.toBe(before.shape);
+    const open = await caret();
+    expect(open.end).toBe(before.end);
+    expect(open.width).toBe(before.width);
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await caret()).shape).toBe(before.shape);
+    await theme.selectOption('ivory');
+    await page.reload();
+    await expect(theme).toHaveValue('ivory');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'ivory');
+    await page.getByLabel('Operation').selectOption('digest');
+    for (const label of ['Theme', 'Operation', 'Algorithm']) {
+      expect(await page.getByRole('combobox', { name: label }).evaluate(element =>
+        getComputedStyle(element, '::picker(select)').backgroundColor,
+      )).toBe('rgb(255, 253, 248)');
+    }
+  }
+});
+
+test('rejects invalid input without stale results', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('50,000 sat')).toBeVisible();
+  await page.getByLabel('Raw transaction hex').fill('zz');
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByText('50,000 sat')).toHaveCount(0);
+});
+
+test('local metadata and public documentation are served', async ({ page, request }) => {
+  const response = await page.goto('/');
+  expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
+  const schema = await page.locator('script[type="application/ld+json"]').textContent();
+  expect(JSON.parse(schema ?? '{}')['@type']).toBe('SoftwareApplication');
+  for (const resource of ['/llms.txt', '/llms-full.txt', '/manifest.webmanifest', '/favicon.svg']) {
+    expect((await request.get(resource)).ok()).toBe(true);
+  }
+  expect((await request.post('/api/inspect', { data: '{}' })).status()).toBe(415);
+  expect((await request.post('/api/inspect', {
+    headers: { Origin: 'https://untrusted.example' }, data: {},
+  })).status()).toBe(403);
+});
+
+test('validates template input and reports an empty selection', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Block templates' }).click();
+  const candidates = page.getByLabel('Candidates JSON');
+  const build = page.getByRole('button', { name: 'Build template' });
+  await candidates.fill('{');
+  await build.click();
+  await expect(page.getByRole('alert')).toHaveText('Candidate data must be a valid JSON array.');
+  await candidates.fill('{}');
+  await build.click();
+  await expect(page.getByRole('alert')).toHaveText('Candidate data must be a JSON array.');
+  await candidates.fill('[]');
+  const weight = page.getByLabel('Weight limit (WU)');
+  await weight.fill('4000001');
+  await build.click();
+  await expect(page.getByRole('alert')).toContainText('0 to 4000000');
+  await weight.fill('800');
+  await build.click();
+  await expect(page.getByText('No candidate packages fit the weight limit.')).toBeVisible();
+});
+
+test('computes SegWit and Taproot digests from real regtest spends', async ({ page }) => {
+  const [, segwit, taproot] = JSON.parse(await readFile(
+    new URL('../../tests/fixtures/regtest-spends.json', import.meta.url), 'utf8',
+  )) as { hex: string; verify: { value: string; script: string }[] }[];
+  await page.goto('/');
+  await page.getByLabel('Operation').selectOption('digest');
+  const raw = page.getByLabel('Raw transaction hex');
+  const algorithm = page.getByLabel('Algorithm');
+  const calculate = page.getByRole('button', { name: 'Calculate digest' });
+  await algorithm.selectOption('segwit');
+  await raw.fill(segwit.hex);
+  await page.getByLabel('scriptCode hex').fill('76a914' + segwit.verify[0].script.slice(4) + '88ac');
+  await page.getByLabel('Spent output value (satoshis)').fill(segwit.verify[0].value);
+  await calculate.click();
+  await expect(page.getByText('Signature hash', { exact: true })).toBeVisible();
+  await expect(page.getByText('SegWit', { exact: true })).toBeVisible();
+  await algorithm.selectOption('taproot');
+  await expect(page.getByLabel('Annex hex (optional)')).toHaveValue('');
+  await raw.fill(taproot.hex);
+  const spent = page.getByLabel('Spent outputs in input order');
+  await spent.fill(' ');
+  await calculate.click();
+  await expect(page.getByRole('alert')).toHaveText('Enter the spent outputs in input order.');
+  await spent.fill('100 zzzz');
+  await calculate.click();
+  await expect(page.getByRole('alert')).toContainText('scriptPubKey hex');
+  await spent.fill(taproot.verify[0].value + ' ' + taproot.verify[0].script);
+  await calculate.click();
+  await expect(page.getByText('Signature hash', { exact: true })).toBeVisible();
+  await page.getByLabel('Annex hex (optional)').fill('50');
+  await calculate.click();
+  await expect(page.getByText('Signature hash', { exact: true })).toBeVisible();
+});
+
+test('theme remains usable with storage disabled and clipboard failures are shown', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get: () => { throw new Error('disabled'); } });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('disabled')) } });
+  });
+  await page.goto('/');
+  const theme = page.getByRole('combobox', { name: 'Theme' });
+  await expect(theme).toHaveValue('brass');
+  await theme.selectOption('silver');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'silver');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByLabel('Operation').selectOption('digest');
+  await page.getByRole('button', { name: 'Calculate digest' }).click();
+  await page.getByRole('button', { name: 'Copy value' }).click();
+  await expect(page.getByText('Select the value to copy it.')).toBeVisible();
+});
+
+test('renders empty witness items and handles incomplete server errors', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  const raw = page.getByLabel('Raw transaction hex');
+  const example = await raw.inputValue();
+  await raw.fill(example.slice(0, 8) + '0001' + example.slice(8, -8) + '0100' + example.slice(-8));
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('Empty item', { exact: true })).toBeVisible();
+  await raw.fill(example.slice(0, -12) + '00' + example.slice(-8));
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('scriptPubKey', { exact: true }).locator('..').getByText('Empty')).toBeVisible();
+  await page.route('**/api/inspect', route => route.fulfill({ status: 500, json: {} }));
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByRole('alert')).toHaveText('SighashLab could not complete the request.');
+});
+
+test('renders verification counts for multiple inputs', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Operation').selectOption('verify');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.route('**/api/inspect', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), verified: 2 } });
+  });
+  await page.getByRole('button', { name: 'Verify inputs' }).click();
+  await expect(page.getByText('2 inputs verified')).toBeVisible();
+});
+
+test('reports a non-Error fetch failure', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.fetch = () => Promise.reject('Network connection closed.');
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Network connection closed.');
+});

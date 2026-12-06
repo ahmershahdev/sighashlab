@@ -1,0 +1,280 @@
+use crate::{Transaction, TxOut};
+use sha2::{Digest, Sha256};
+
+fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(Sha256::digest(bytes)).into()
+}
+
+fn compact_size(value: usize, out: &mut Vec<u8>) {
+    let value = value as u64;
+    match value {
+        0..=0xfc => out.push(value as u8),
+        0xfd..=0xffff => {
+            out.push(0xfd);
+            out.extend((value as u16).to_le_bytes());
+        }
+        0x1_0000..=0xffff_ffff => {
+            out.push(0xfe);
+            out.extend((value as u32).to_le_bytes());
+        }
+        _ => {
+            out.push(0xff);
+            out.extend(value.to_le_bytes());
+        }
+    }
+}
+
+fn output_bytes(output: &TxOut, out: &mut Vec<u8>) {
+    out.extend(output.value.to_le_bytes());
+    compact_size(output.script_pubkey.len(), out);
+    out.extend(&output.script_pubkey);
+}
+
+/// Supply the spent value and executed scriptCode without its CompactSize prefix.
+pub fn segwit_v0(
+    tx: &Transaction,
+    input_index: usize,
+    script_code: &[u8],
+    value: u64,
+    hash_type: u32,
+) -> Result<[u8; 32], &'static str> {
+    let input = tx
+        .inputs
+        .get(input_index)
+        .ok_or("input index out of range")?;
+    let base = hash_type & 0x1f;
+    let anyone_can_pay = hash_type & 0x80 != 0;
+    let mut prevouts = Vec::new();
+    let mut sequences = Vec::new();
+    let mut outputs = Vec::new();
+    if !anyone_can_pay {
+        for item in &tx.inputs {
+            prevouts.extend(item.previous_txid);
+            prevouts.extend(item.previous_output_index.to_le_bytes());
+        }
+    }
+    if !anyone_can_pay && base != 2 && base != 3 {
+        for item in &tx.inputs {
+            sequences.extend(item.sequence.to_le_bytes());
+        }
+    }
+    if base != 2 && base != 3 {
+        for item in &tx.outputs {
+            output_bytes(item, &mut outputs);
+        }
+    } else if base == 3 && input_index < tx.outputs.len() {
+        output_bytes(&tx.outputs[input_index], &mut outputs);
+    }
+    let zero = [0u8; 32];
+    let prevouts_hash = if anyone_can_pay {
+        zero
+    } else {
+        hash(&prevouts)
+    };
+    let sequences_hash = if anyone_can_pay || base == 2 || base == 3 {
+        zero
+    } else {
+        hash(&sequences)
+    };
+    let outputs_hash = if base == 2 || (base == 3 && input_index >= tx.outputs.len()) {
+        zero
+    } else {
+        hash(&outputs)
+    };
+    let mut preimage = Vec::new();
+    preimage.extend(tx.version.to_le_bytes());
+    preimage.extend(prevouts_hash);
+    preimage.extend(sequences_hash);
+    preimage.extend(input.previous_txid);
+    preimage.extend(input.previous_output_index.to_le_bytes());
+    compact_size(script_code.len(), &mut preimage);
+    preimage.extend(script_code);
+    preimage.extend(value.to_le_bytes());
+    preimage.extend(input.sequence.to_le_bytes());
+    preimage.extend(outputs_hash);
+    preimage.extend(tx.lock_time.to_le_bytes());
+    preimage.extend(hash_type.to_le_bytes());
+    Ok(hash(&preimage))
+}
+
+fn outpoint(input: &crate::TxIn, bytes: &mut Vec<u8>) {
+    bytes.extend(input.previous_txid);
+    bytes.extend(input.previous_output_index.to_le_bytes());
+}
+
+fn script_bytes(script: &[u8], bytes: &mut Vec<u8>) {
+    compact_size(script.len(), bytes);
+    bytes.extend(script);
+}
+
+fn strip_code_separators(mut script: &[u8]) -> Vec<u8> {
+    let mut result = Vec::new();
+    while let Some((&opcode, rest)) = script.split_first() {
+        let length_size = match opcode {
+            76 => 1,
+            77 => 2,
+            78 => 4,
+            _ => 0,
+        };
+        let Some(length_bytes) = rest.get(..length_size) else {
+            break;
+        };
+        let length = if length_size == 0 {
+            if opcode <= 75 {
+                opcode as usize
+            } else {
+                0
+            }
+        } else {
+            let mut padded = [0; 4];
+            padded[..length_size].copy_from_slice(length_bytes);
+            u32::from_le_bytes(padded) as usize
+        };
+        if length > rest.len() - length_size {
+            break;
+        }
+        let end = 1 + length_size + length;
+        if opcode != 0xab {
+            result.extend(&script[..end]);
+        }
+        script = &script[end..];
+    }
+    result.extend(script);
+    result
+}
+
+/// Supply scriptCode after interpreter preprocessing. The legacy SINGLE special case is preserved.
+pub fn legacy(
+    tx: &Transaction,
+    index: usize,
+    script_code: &[u8],
+    hash_type: u32,
+) -> Result<[u8; 32], &'static str> {
+    let input = tx.inputs.get(index).ok_or("input index out of range")?;
+    let base = hash_type & 0x1f;
+    if base == 3 && index >= tx.outputs.len() {
+        let mut one = [0; 32];
+        one[0] = 1;
+        return Ok(one);
+    }
+    let script = strip_code_separators(script_code);
+    let mut bytes = tx.version.to_le_bytes().to_vec();
+    if hash_type & 0x80 != 0 {
+        bytes.push(1);
+        outpoint(input, &mut bytes);
+        script_bytes(&script, &mut bytes);
+        bytes.extend(input.sequence.to_le_bytes());
+    } else {
+        compact_size(tx.inputs.len(), &mut bytes);
+        for (i, input) in tx.inputs.iter().enumerate() {
+            outpoint(input, &mut bytes);
+            script_bytes(if i == index { &script } else { &[] }, &mut bytes);
+            let sequence = if i != index && matches!(base, 2 | 3) {
+                0
+            } else {
+                input.sequence
+            };
+            bytes.extend(sequence.to_le_bytes());
+        }
+    }
+    match base {
+        2 => bytes.push(0),
+        3 => {
+            compact_size(index + 1, &mut bytes);
+            for _ in 0..index {
+                bytes.extend([0xff; 8]);
+                bytes.push(0);
+            }
+            output_bytes(&tx.outputs[index], &mut bytes);
+        }
+        _ => {
+            compact_size(tx.outputs.len(), &mut bytes);
+            for output in &tx.outputs {
+                output_bytes(output, &mut bytes);
+            }
+        }
+    }
+    bytes.extend(tx.lock_time.to_le_bytes());
+    bytes.extend(hash_type.to_le_bytes());
+    Ok(hash(&bytes))
+}
+
+/// Supply spent outputs in input order and include the annex prefix byte if present.
+pub fn taproot_key_path(
+    tx: &Transaction,
+    index: usize,
+    prevouts: &[TxOut],
+    hash_type: u8,
+    annex: Option<&[u8]>,
+) -> Result<[u8; 32], &'static str> {
+    let input = tx.inputs.get(index).ok_or("input index out of range")?;
+    if prevouts.len() != tx.inputs.len() {
+        return Err("expected one spent output per input");
+    }
+    if !matches!(hash_type, 0..=3 | 0x81..=0x83) {
+        return Err("invalid Taproot hash type");
+    }
+    if annex.is_some_and(|bytes| bytes.first() != Some(&0x50)) {
+        return Err("invalid annex prefix");
+    }
+    let base = hash_type & 3;
+    let anyone_can_pay = hash_type & 0x80 != 0;
+    let mut message = vec![0, hash_type];
+    message.extend(tx.version.to_le_bytes());
+    message.extend(tx.lock_time.to_le_bytes());
+    if !anyone_can_pay {
+        let mut points = Vec::new();
+        let mut amounts = Vec::new();
+        let mut scripts = Vec::new();
+        let mut sequences = Vec::new();
+        for (input, prevout) in tx.inputs.iter().zip(prevouts) {
+            outpoint(input, &mut points);
+            amounts.extend(prevout.value.to_le_bytes());
+            script_bytes(&prevout.script_pubkey, &mut scripts);
+            sequences.extend(input.sequence.to_le_bytes());
+        }
+        for data in [points, amounts, scripts, sequences] {
+            message.extend(Sha256::digest(data));
+        }
+    }
+    if base < 2 {
+        let mut outputs = Vec::new();
+        for output in &tx.outputs {
+            output_bytes(output, &mut outputs);
+        }
+        message.extend(Sha256::digest(outputs));
+    }
+    message.push(u8::from(annex.is_some()));
+    if anyone_can_pay {
+        outpoint(input, &mut message);
+        output_bytes(&prevouts[index], &mut message);
+        message.extend(input.sequence.to_le_bytes());
+    } else {
+        message.extend(
+            u32::try_from(index)
+                .map_err(|_| "input index out of range")?
+                .to_le_bytes(),
+        );
+    }
+    if let Some(annex) = annex {
+        let mut bytes = Vec::new();
+        script_bytes(annex, &mut bytes);
+        message.extend(Sha256::digest(bytes));
+    }
+    if base == 3 {
+        let mut bytes = Vec::new();
+        output_bytes(
+            tx.outputs
+                .get(index)
+                .ok_or("SINGLE requires a matching output")?,
+            &mut bytes,
+        );
+        message.extend(Sha256::digest(bytes));
+    }
+    let tag = Sha256::digest(b"TapSighash");
+    let mut digest = Sha256::new();
+    digest.update(tag);
+    digest.update(tag);
+    digest.update(message);
+    Ok(digest.finalize().into())
+}

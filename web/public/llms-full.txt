@@ -1,0 +1,45 @@
+# SighashLab Wiki
+
+SighashLab is a local Bitcoin protocol workbench for regtest and signet. Use it to inspect transactions and blocks, calculate signature hashes, verify standard spends, and experiment with child-pays-for-parent (CPFP) selection.
+
+## Start the workbench
+
+With stable Rust and Node.js 22.12 or newer installed, run these commands from the repository root:
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cargo run --locked -- --serve
+```
+
+Open http://127.0.0.1:4173. You can also install the site as a desktop web app from a compatible browser. Keep the local Rust server running while you use it.
+
+## Use the tools
+
+| Workspace | What to provide | What you get |
+| --- | --- | --- |
+| Transactions | Raw transaction hex | Decoded inputs, outputs, scripts, witness, and lock time |
+| Signature hash | Transaction, input index, hash type, and script or previous outputs | Legacy, SegWit v0, or Taproot key-path digest |
+| Verify spends | Transaction and previous outputs in input order | Verification of standard P2PKH, native P2WPKH, and P2TR key-path inputs |
+| Blocks | Raw block hex | Header fields and transaction count |
+| Block templates | Candidate IDs, fees, weights, parent IDs, and a weight limit | Selected transactions in dependency order, fee, and weight |
+
+Use **Load example** to try transaction decoding, verification, block decoding, or CPFP selection. Transaction IDs display in conventional order. Sighash digests display in raw digest order.
+
+## Verify and contribute
+
+Run `cargo test --locked` for the local suite. With Bitcoin Core installed and the workbench running, run `node scripts/regtest.mjs "<Bitcoin Core bin directory>"` for the independent regtest checks.
+
+See the [repository](https://github.com/ahmershahdev/sighashlab) for code and contributions. Use the [Security tab](https://github.com/ahmershahdev/sighashlab/security) to look for the private vulnerability reporting option.
+
+## Input requirements and limits
+
+- Transaction and block tools accept hex with optional whitespace in the browser.
+- For signature verification and Taproot key-path hashing, enter one previous output for every transaction input. Each line contains the previous output amount in satoshis followed by its scriptPubKey hex.
+- A legacy or SegWit v0 hash needs scriptCode for the relevant signature operation. SegWit v0 also commits to the previous output amount.
+- CPFP candidate objects use `txid`, `fee`, `weight`, and `parents`. Use 32-byte hex transaction IDs and provide unconfirmed ancestors in the same candidate set. Reserve weight for the header and coinbase. The browser accepts up to 256 candidates and 64 parent IDs per candidate.
+- The parser does not check proof of work, the Merkle root, or consensus validity. Verification covers the supported standard spend types. Template candidates are assumed to have been validated separately.
+
+## Local API
+
+Send JSON to `POST /api/inspect` with `Content-Type: application/json`. The API is restricted to the local workbench. Pass `{"hex":"..."}` to decode a transaction or `{"hex":"...","block":true}` to decode a block. Signature verification accepts a `verify` array of objects with decimal-string `value` and hex `script` fields. Candidate selection accepts a `template` object with `weight_limit` and `candidates`.
