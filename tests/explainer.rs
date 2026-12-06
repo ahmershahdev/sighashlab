@@ -119,9 +119,18 @@ fn preimages_hash_to_the_same_digest_as_the_public_calculators() {
     let (tx, layout) = parse_transaction_with_layout(&sample()).unwrap();
     let legacy = sighash::explain_legacy(&tx, 1, &[0x51], 1).unwrap();
     let segwit = sighash::explain_segwit_v0(&tx, 1, &[0x51], 75_000, 1).unwrap();
-    for details in [&legacy, &segwit] {
+    for (details, includes_wire_counts) in [(&legacy, true), (&segwit, false)] {
         let preimage = details.preimage.as_ref().unwrap();
         assert_eq!(details.hash_function(), "double_sha256");
+        for kind in [FieldKind::Version, FieldKind::LockTime] {
+            assert!(has_field(details, &layout.fields, kind, None));
+        }
+        for kind in [FieldKind::InputCount, FieldKind::OutputCount] {
+            assert_eq!(
+                has_field(details, &layout.fields, kind, None),
+                includes_wire_counts
+            );
+        }
         assert_eq!(
             details.digest.as_slice(),
             Sha256::digest(Sha256::digest(preimage)).as_slice()
@@ -270,5 +279,9 @@ fn single_without_a_matching_output_distinguishes_the_three_algorithms() {
     assert_eq!(
         sighash::explain_taproot_key_path(&tx, 1, &spent[..1], 0, None).unwrap_err(),
         "expected one spent output per input"
+    );
+    assert_eq!(
+        sighash::explain_taproot_key_path(&tx, usize::MAX, &spent, 0, None).unwrap_err(),
+        "input index out of range"
     );
 }

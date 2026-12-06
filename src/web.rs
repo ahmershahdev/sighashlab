@@ -260,15 +260,22 @@ fn inspect(body: &str) -> Result<Value, Box<dyn std::error::Error>> {
 
 pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new("web/dist");
+    start_server(root, "127.0.0.1:4173").map(|server| serve_requests(&server, root))
+}
+
+fn start_server(root: &Path, address: &str) -> Result<Server, Box<dyn std::error::Error>> {
     if !root.join("index.html").is_file() {
         return Err("build the visualiser first with npm --prefix web run build".into());
     }
-    let server = Server::http("127.0.0.1:4173").map_err(|error| error.to_string())?;
-    println!("SighashLab is running at http://127.0.0.1:4173");
+    let server = Server::http(address).map_err(|error| error.to_string())?;
+    println!("SighashLab is running at http://{}", server.server_addr());
+    Ok(server)
+}
+
+fn serve_requests(server: &Server, root: &Path) {
     for request in server.incoming_requests() {
         respond(request, root);
     }
-    Ok(())
 }
 
 fn respond(mut request: tiny_http::Request, root: &Path) {
@@ -393,6 +400,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpStream;
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
@@ -400,6 +408,7 @@ mod tests {
     fn local_http_routes_and_security_policy() {
         let cases: &[(&str, &str, &str, &[u8], u16)] = &[
             ("GET", "/favicon.svg", "", b"", 200),
+            ("GET", "/apple-touch-icon.png", "", b"", 200),
             ("HEAD", "/manifest.webmanifest", "", b"", 200),
             ("GET", "/llms.txt", "", b"", 200),
             ("GET", "/icon-192.png", "", b"", 200),
@@ -450,17 +459,13 @@ mod tests {
                 200,
             ),
         ];
-        let server = Server::http("127.0.0.1:0").unwrap();
+        let server = start_server(Path::new("web"), "127.0.0.1:0").unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let worker = thread::spawn(move || {
-            for _ in 0..cases.len() + 1 {
-                let request = server
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap()
-                    .unwrap();
-                respond(request, Path::new("web/public"));
-            }
-        });
+        let address_in_use = address.to_string();
+        assert!(start_server(Path::new("web"), &address_in_use).is_err());
+        let server = Arc::new(server);
+        let worker_server = Arc::clone(&server);
+        let worker = thread::spawn(move || serve_requests(&worker_server, Path::new("web/public")));
         let issue = |method: &str, path: &str, host: &str, headers: &str, body: &[u8]| {
             let mut stream = TcpStream::connect(address).unwrap();
             stream
@@ -482,32 +487,87 @@ mod tests {
         }
         let response = issue("GET", "/", "outside.example", "", b"");
         assert!(response.starts_with("HTTP/1.1 403 "));
+        let response = issue(
+            "POST",
+            "/api/inspect",
+            "localhost:4173",
+            "Content-Type: application/json\r\n",
+            &vec![b' '; 12_000_001],
+        );
+        server.unblock();
         worker.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 413 "));
     }
 
     #[test]
     fn api_routes_process_valid_signature_and_digest_requests() {
         let fixture: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/regtest-spends.json")).unwrap();
-        for request in fixture {
+        assert_eq!(fixture.len(), 3);
+        for (index, request) in fixture.into_iter().enumerate() {
             let parsed = inspect(&request.to_string()).unwrap();
             assert_eq!(parsed["verified"], 1);
             let tx_hex = request["hex"].as_str().unwrap();
             let spent = &request["verify"][0];
             let prev_script = spent["script"].as_str().unwrap();
-            let request = match prev_script.get(..4) {
-                Some("76a9") => {
-                    json!({"kind":"legacy","index":0,"hash_type":1,"script":prev_script})
-                }
-                Some("0014") => json!({"kind":"segwit","index":0,"hash_type":1,
+            let digests = [
+                json!({"kind":"legacy","index":0,"hash_type":1,"script":prev_script}),
+                json!({"kind":"segwit","index":0,"hash_type":1,
                     "script":format!("76a914{}88ac", &prev_script[4..]),"value":spent["value"]}),
-                Some("5120") => {
-                    json!({"kind":"taproot","index":0,"hash_type":0,"prevouts":[spent]})
-                }
-                _ => panic!("unexpected fixture type"),
-            };
-            let result = inspect(&json!({"hex":tx_hex,"digest":request}).to_string()).unwrap();
+                json!({"kind":"taproot","index":0,"hash_type":0,"prevouts":[spent],"annex":"50"}),
+            ];
+            let digest = &digests[index];
+            let result =
+                inspect(&json!({"hex":tx_hex,"digest":digest,"explain":true}).to_string()).unwrap();
             assert_eq!(result["digest"].as_str().unwrap().len(), 64);
+            assert!(result["explanation"]["preimage"].is_string());
+            assert_eq!(result["layout"]["fields"][0]["committed"], true);
         }
+    }
+
+    #[test]
+    fn api_decodes_a_block_header_and_checks_template_candidates() {
+        let header = concat!(
+            "01000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a",
+            "29ab5f49ffff001d1dac2b7c00",
+        );
+        let block = inspect(&json!({"block":true,"hex":header}).to_string()).unwrap();
+        assert_eq!(block["previousBlock"], "00".repeat(32));
+        assert_eq!(
+            block["merkleRoot"],
+            "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
+        );
+        assert_eq!(block["time"], 1_231_006_505);
+        assert_eq!(block["transactions"], 0);
+
+        let parent_id = "11".repeat(32);
+        let child_id = "22".repeat(32);
+        let parent = json!({"txid":parent_id,"fee":200,"weight":400,"parents":[]});
+        let child = json!({"txid":child_id,"fee":2000,"weight":400,"parents":[parent_id]});
+        let build = |candidates: Vec<Value>| {
+            inspect(&json!({"template":{"weight_limit":800,"candidates":candidates}}).to_string())
+        };
+        let package = build(vec![child.clone(), parent.clone()]).unwrap();
+        assert_eq!(package["transactions"], json!([parent_id, child_id]));
+        assert_eq!(package["fee"], "2200");
+        assert_eq!(package["weight"], 800);
+
+        for candidates in [
+            vec![parent; 257],
+            vec![json!({"txid":child_id,"fee":1,"weight":1,"parents":vec![parent_id;65]})],
+        ] {
+            assert!(build(candidates)
+                .unwrap_err()
+                .to_string()
+                .contains("at most 256"));
+        }
+        let mut invalid = child;
+        invalid["txid"] = json!("11");
+        assert_eq!(
+            build(vec![invalid]).unwrap_err().to_string(),
+            "expected a 32-byte transaction ID"
+        );
     }
 }

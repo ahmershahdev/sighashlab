@@ -16,4 +16,8 @@ export default async function report() {
   }
   const result = await report.generate();
   if (!result?.files.length) throw new Error('No application source coverage was recorded');
+  const { covered, total } = result.summary.statements;
+  if (!total || covered !== total) {
+    throw new Error(`Expected full application statement coverage, recorded ${covered}/${total}`);
+  }
 }

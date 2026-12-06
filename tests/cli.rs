@@ -15,9 +15,11 @@ fn command_line_decodes_transaction_and_reports_bad_arguments() {
         String::from_utf8_lossy(&version.stdout).trim(),
         concat!("sighashlab ", env!("CARGO_PKG_VERSION"))
     );
-    let decoded = run(&[sample]);
-    assert!(decoded.status.success());
-    assert!(String::from_utf8_lossy(&decoded.stdout).contains("value: 50000"));
+    for input in [sample.to_string(), sample.to_uppercase()] {
+        let decoded = run(&[&input]);
+        assert!(decoded.status.success());
+        assert!(String::from_utf8_lossy(&decoded.stdout).contains("value: 50000"));
+    }
     for (args, error) in [
         (vec![], "usage:"),
         (vec![sample, "extra"], "usage:"),
@@ -29,4 +31,15 @@ fn command_line_decodes_transaction_and_reports_bad_arguments() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(error));
     }
+}
+
+#[test]
+fn serve_reports_when_frontend_assets_are_missing() {
+    let output = Command::new(env!("CARGO_BIN_EXE_sighashlab"))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
+        .arg("--serve")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("build the visualiser first"));
 }

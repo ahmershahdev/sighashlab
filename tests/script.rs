@@ -1,4 +1,6 @@
+use ripemd::Ripemd160;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use sighashlab::{parse_transaction, script::verify_input, TxOut};
 
 #[derive(Deserialize)]
@@ -100,6 +102,19 @@ fn rejects_malformed_unlocking_data_for_each_script_type() {
                 let mut edited = tx.clone();
                 edited.inputs[0].witness[1][1] ^= 1;
                 check(edited, "public key does not match the spent output");
+
+                let mut edited = tx.clone();
+                let invalid_key = &mut edited.inputs[0].witness[1];
+                invalid_key.fill(0xff);
+                invalid_key[0] = 2;
+                let key_hash = Ripemd160::digest(Sha256::digest(invalid_key));
+                spent[0].script_pubkey[2..].copy_from_slice(&key_hash);
+                assert_eq!(verify_input(&edited, 0, &spent), Err("invalid public key"));
+                spent[0].script_pubkey = vec![0x51];
+                assert_eq!(
+                    verify_input(&tx, 0, &spent),
+                    Err("unsupported output script")
+                );
             }
             [0x51, 32] => {
                 let mut edited = tx.clone();
