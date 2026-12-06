@@ -16,8 +16,10 @@ export default async function report() {
   }
   const result = await report.generate();
   if (!result?.files.length) throw new Error('No application source coverage was recorded');
-  const { covered, total } = result.summary.statements;
-  if (!total || covered !== total) {
-    throw new Error(`Expected full application statement coverage, recorded ${covered}/${total}`);
+  const incomplete = Object.entries(result.summary)
+    .filter(([, { covered, total }]) => !total || covered !== total)
+    .map(([metric, { covered, total }]) => `${metric} ${covered}/${total}`);
+  if (incomplete.length) {
+    throw new Error(`Expected full application coverage. Incomplete metrics: ${incomplete.join(', ')}`);
   }
 }

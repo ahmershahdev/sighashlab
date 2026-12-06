@@ -408,19 +408,21 @@ mod tests {
 
     #[test]
     fn compact_sizes_use_the_smallest_wire_encoding() {
-        for (value, expected) in [
+        let cases = [
             (0xfc, &[0xfc][..]),
             (0xfd, &[0xfd, 0xfd, 0]),
             (0xffff, &[0xfd, 0xff, 0xff]),
             (0x1_0000, &[0xfe, 0, 0, 1, 0]),
             (0xffff_ffff, &[0xfe, 0xff, 0xff, 0xff, 0xff]),
-            (0x1_0000_0000u64, &[0xff, 0, 0, 0, 0, 1, 0, 0, 0]),
-        ] {
-            if let Ok(value) = usize::try_from(value) {
-                let mut encoded = Vec::new();
-                compact_size(value, &mut encoded);
-                assert_eq!(encoded, expected);
-            }
+        ];
+        #[cfg(target_pointer_width = "64")]
+        let cases = cases
+            .into_iter()
+            .chain([(0x1_0000_0000, &[0xff, 0, 0, 0, 0, 1, 0, 0, 0][..])]);
+        for (value, expected) in cases {
+            let mut encoded = Vec::new();
+            compact_size(value, &mut encoded);
+            assert_eq!(encoded, expected);
         }
     }
 

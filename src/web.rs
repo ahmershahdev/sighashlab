@@ -409,6 +409,7 @@ mod tests {
         let cases: &[(&str, &str, &str, &[u8], u16)] = &[
             ("GET", "/favicon.svg", "", b"", 200),
             ("GET", "/apple-touch-icon.png", "", b"", 200),
+            ("GET", "/", "", b"", 404),
             ("HEAD", "/manifest.webmanifest", "", b"", 200),
             ("GET", "/llms.txt", "", b"", 200),
             ("GET", "/icon-192.png", "", b"", 200),
@@ -422,6 +423,13 @@ mod tests {
                 "Origin: https://outside.example\r\n",
                 b"{}",
                 403,
+            ),
+            (
+                "POST",
+                "/api/inspect",
+                "Sec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\n",
+                b"{}",
+                400,
             ),
             (
                 "POST",
@@ -526,6 +534,34 @@ mod tests {
     }
 
     #[test]
+    fn api_reports_invalid_signature_and_digest_requests() {
+        let tx = "01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000";
+        let previous = json!({"value":"75000","script":"51"});
+        let cases = [
+            (json!({"verify":[]}), "expected one spent output per input"),
+            (
+                json!({"digest":{"kind":"legacy","index":1,"script":"51","hash_type":1}}),
+                "input index out of range",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":1,"script":"51","value":"75000","hash_type":1}}),
+                "input index out of range",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[previous],"hash_type":0,"annex":"51"}}),
+                "invalid annex prefix",
+            ),
+        ];
+        for (mut request, expected) in cases {
+            request["hex"] = json!(tx);
+            assert_eq!(
+                inspect(&request.to_string()).unwrap_err().to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn api_decodes_a_block_header_and_checks_template_candidates() {
         let header = concat!(
             "01000000",
@@ -569,5 +605,10 @@ mod tests {
             build(vec![invalid]).unwrap_err().to_string(),
             "expected a 32-byte transaction ID"
         );
+        let zero_weight = json!({"txid":child_id,"fee":1,"weight":0,"parents":[]});
+        assert!(build(vec![zero_weight])
+            .unwrap_err()
+            .to_string()
+            .contains("ZeroWeight"));
     }
 }
