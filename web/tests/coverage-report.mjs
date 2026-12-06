@@ -9,7 +9,7 @@ export default async function report() {
     name: 'SighashLab browser source coverage',
     outputDir: 'coverage',
     reports: ['v8', 'console-summary', 'json'],
-    sourceFilter: file => /(^|\/)src\/(main\.tsx|signedExample\.ts)$/.test(file),
+    sourceFilter: file => /(^|\/)src\/(main\.tsx|ByteMap\.tsx|signedExample\.ts)$/.test(file),
   });
   for (const file of files.filter(file => file.endsWith('browser-coverage.json'))) {
     await report.add(JSON.parse(await readFile(join(directory, file), 'utf8')));

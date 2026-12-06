@@ -1,5 +1,6 @@
 import { expect, test as base } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 
 const test = base.extend<{ collectCoverage: void }>({
   collectCoverage: [async ({ page }, use, testInfo) => {
@@ -215,4 +216,53 @@ test('reports a non-Error fetch failure', async ({ page }) => {
   await page.getByRole('button', { name: 'Load example' }).click();
   await page.getByRole('button', { name: 'Decode transaction' }).click();
   await expect(page.getByRole('alert')).toHaveText('Network connection closed.');
+});
+
+
+test('selects wire bytes and compares sighash commitments', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.getByLabel('Operation').selectOption('digest');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  const calculate = page.getByRole('button', { name: 'Calculate digest' });
+  await calculate.click();
+
+  const output = page.getByRole('button', { name: 'Output 0 / Value', exact: true });
+  await expect(output).toHaveAttribute('data-committed', 'true');
+  await output.click();
+  await expect(output).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Bytes [48, 56) / Committed', { exact: true })).toBeVisible();
+  await expect(page.locator('.wire-bytes [data-highlighted="true"]')).toHaveText(['50', 'c3', '00', '00', '00', '00', '00', '00']);
+
+  await page.getByText('Sighash preimage', { exact: true }).click();
+  await page.getByRole('button', { name: 'Copy preimage', exact: true }).click();
+  await expect(page.locator('.preimage').getByText('Copied', { exact: true })).toBeVisible();
+  const preimage = await page.evaluate(() => navigator.clipboard.readText());
+  expect(preimage.startsWith('01000000')).toBe(true);
+  const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest();
+  const digest = sha256(sha256(Buffer.from(preimage, 'hex'))).toString('hex');
+  await expect(page.locator('.digest')).toContainText(digest);
+
+  await page.getByLabel('Sighash mode').selectOption('0x02');
+  await expect(output).toHaveAttribute('data-committed', 'false');
+  await expect(output).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Bytes [48, 56) / Excluded', { exact: true })).toBeVisible();
+  await expect(page.locator('.digest')).not.toContainText(digest);
+});
+
+test('byte map paginates and represents zero-length fields without inventing bytes', async ({ page }) => {
+  const [sample] = JSON.parse(await readFile(
+    new URL('../../tests/fixtures/bip341.json', import.meta.url), 'utf8',
+  )).keyPathSpending;
+  await page.goto('/');
+  await page.getByLabel('Raw transaction hex').fill(sample.given.rawUnsignedTx);
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  const empty = page.getByRole('button', { name: 'Input 0 / scriptSig', exact: true });
+  await empty.click();
+  await expect(page.getByText('Empty field', { exact: true })).toBeVisible();
+  await expect(page.locator('.wire-bytes [data-highlighted="true"]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Next fields' }).click();
+  await expect(empty).toHaveCount(0);
+  await page.getByRole('button', { name: 'Previous fields' }).click();
+  await expect(empty).toBeVisible();
 });

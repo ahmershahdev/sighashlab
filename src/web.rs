@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sighashlab::{parse_transaction, sighash, TxOut};
+use sighashlab::{parse_transaction, parse_transaction_with_layout, sighash, TxOut, WireField};
 use std::{fs, io::Read, path::Path};
 use tiny_http::{Header, Method, Response, Server};
 
@@ -12,6 +12,15 @@ struct RequestBody {
     digest: Option<DigestRequest>,
     verify: Option<Vec<PreviousOutput>>,
     block: Option<bool>,
+    #[serde(default)]
+    explain: bool,
+}
+
+#[derive(Serialize)]
+struct ExplainedField<'a> {
+    #[serde(flatten)]
+    field: &'a WireField,
+    committed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +137,12 @@ fn inspect(body: &str) -> Result<Value, Box<dyn std::error::Error>> {
             "nonce": block.nonce, "transactions": block.transactions.len()
         }));
     }
-    let tx = parse_transaction(&bytes)?;
+    let (tx, layout) = if request.explain {
+        let (tx, layout) = parse_transaction_with_layout(&bytes)?;
+        (tx, Some(layout))
+    } else {
+        (parse_transaction(&bytes)?, None)
+    };
     let verified = request
         .verify
         .map(|outputs| -> Result<usize, Box<dyn std::error::Error>> {
@@ -162,45 +176,85 @@ fn inspect(body: &str) -> Result<Value, Box<dyn std::error::Error>> {
         })
         .collect();
 
-    let digest = request
+    let explanation = request
         .digest
-        .map(|request| -> Result<String, Box<dyn std::error::Error>> {
-            let digest = match request {
-                DigestRequest::Legacy {
-                    index,
-                    script,
-                    hash_type,
-                } => sighash::legacy(&tx, index, &hex::decode(script.trim())?, hash_type)?,
-                DigestRequest::Segwit {
-                    index,
-                    script,
-                    value,
-                    hash_type,
-                } => sighash::segwit_v0(
-                    &tx,
-                    index,
-                    &hex::decode(script.trim())?,
-                    value.trim().parse()?,
-                    hash_type,
-                )?,
-                DigestRequest::Taproot {
-                    index,
-                    prevouts,
-                    hash_type,
-                    annex,
-                } => {
-                    let prevouts = decode_prevouts(prevouts)?;
-                    let annex = annex.map(|value| hex::decode(value.trim())).transpose()?;
-                    sighash::taproot_key_path(&tx, index, &prevouts, hash_type, annex.as_deref())?
-                }
-            };
-            Ok(hex::encode(digest))
-        })
+        .map(
+            |request| -> Result<sighash::SignatureHash, Box<dyn std::error::Error>> {
+                let digest = match request {
+                    DigestRequest::Legacy {
+                        index,
+                        script,
+                        hash_type,
+                    } => sighash::explain_legacy(
+                        &tx,
+                        index,
+                        &hex::decode(script.trim())?,
+                        hash_type,
+                    )?,
+                    DigestRequest::Segwit {
+                        index,
+                        script,
+                        value,
+                        hash_type,
+                    } => sighash::explain_segwit_v0(
+                        &tx,
+                        index,
+                        &hex::decode(script.trim())?,
+                        value.trim().parse()?,
+                        hash_type,
+                    )?,
+                    DigestRequest::Taproot {
+                        index,
+                        prevouts,
+                        hash_type,
+                        annex,
+                    } => {
+                        let prevouts = decode_prevouts(prevouts)?;
+                        let annex = annex.map(|value| hex::decode(value.trim())).transpose()?;
+                        sighash::explain_taproot_key_path(
+                            &tx,
+                            index,
+                            &prevouts,
+                            hash_type,
+                            annex.as_deref(),
+                        )?
+                    }
+                };
+                Ok(digest)
+            },
+        )
         .transpose()?;
+
+    let digest = explanation
+        .as_ref()
+        .map(|details| hex::encode(details.digest));
+    let layout = layout.map(|layout| {
+        let fields = layout
+            .fields
+            .iter()
+            .map(|field| ExplainedField {
+                field,
+                committed: explanation
+                    .as_ref()
+                    .map(|details| details.commits_to(field)),
+            })
+            .collect::<Vec<_>>();
+        json!({ "fields": fields, "truncated": layout.truncated })
+    });
+    let explanation = if request.explain {
+        explanation.map(|details| {
+            json!({
+                "preimage": details.preimage.as_ref().map(hex::encode),
+                "hashFunction": details.hash_function(),
+            })
+        })
+    } else {
+        None
+    };
 
     Ok(json!({
         "version": tx.version, "lockTime": tx.lock_time, "hasWitness": tx.has_witness,
-        "size": bytes.len(), "inputs": inputs, "outputs": outputs, "digest": digest, "verified": verified
+        "size": bytes.len(), "inputs": inputs, "outputs": outputs, "digest": digest, "verified": verified, "layout": layout, "explanation": explanation
     }))
 }
 

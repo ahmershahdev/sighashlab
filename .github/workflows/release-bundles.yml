@@ -1,0 +1,109 @@
+name: Release bundles
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/package-*'
+      - '.github/workflows/release-bundles.yml'
+      - 'Cargo.*'
+      - 'src/**'
+      - 'web/**'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: macos-15-intel
+            platform: macos-x64
+          - runner: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check release tag matches the package version
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 | node -e 'const fs=require("node:fs");process.stdout.write(JSON.parse(fs.readFileSync(0,"utf8")).packages.find(p=>p.name==="sighashlab").version)')
+          test "$RELEASE_TAG" = "v$version"
+      - name: Build Unix bundle
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/package-unix.sh
+      - name: Build Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Smoke-test the extracted Unix app
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging=$(mktemp -d)
+          archive=(target/packages/*.tar.gz)
+          tar -xzf "${archive[0]}" -C "$staging"
+          app=("$staging"/SighashLab-*)
+          "${app[0]}/sighashlab" --version
+          "${app[0]}/start-sighashlab" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4173/ -o /dev/null
+          curl -fsS -H 'Content-Type: application/json' --data '{"explain":true,"hex":"01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000"}' http://127.0.0.1:4173/api/inspect \
+            | node -e 'const fs=require("node:fs"); const assert=require("node:assert/strict"); const tx=JSON.parse(fs.readFileSync(0,"utf8")); assert.equal(tx.outputs[0].value,"50000"); assert.equal(tx.layout.fields[0].kind,"version")'
+      - name: Smoke-test the extracted Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem target/packages -Filter '*.zip' | Select-Object -First 1
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP/bundle"
+          $app = Get-ChildItem "$env:RUNNER_TEMP/bundle" -Filter sighashlab.exe -Recurse | Select-Object -First 1
+          & $app.FullName --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: |
+            target/packages/*.tar.gz
+            target/packages/*.sha256
+            target/packages/*.zip
+            target/packages/SHA256SUMS.txt
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name == 'release'
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: bundles
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" bundles/*

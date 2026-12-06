@@ -167,3 +167,20 @@ select option { color: var(--text); background: var(--control); }
   }
   select option::checkmark { color: var(--gold); }
 }
+
+.wire-map { margin: 1rem 0; padding-top: .5rem; border-top: 1px solid var(--line); }
+.wire-help, .preimage p { color: var(--muted); font-size: .86rem; margin: .4rem 0 .65rem; }
+.wire-preview { display: grid; gap: .25rem; padding: .65rem; background: var(--control); border: 1px solid var(--control-line); border-radius: .4rem; }
+.wire-preview > span { color: var(--muted); font: .8rem var(--mono); }
+.wire-bytes { display: flex; flex-wrap: wrap; gap: .25rem; font: .85rem var(--mono); }
+.wire-bytes span { padding: .14rem .26rem; border-radius: .22rem; }
+.wire-bytes [data-highlighted="true"] { color: var(--selection-text); background: var(--selection); }
+.wire-fields { display: grid; gap: .3rem; margin-top: .55rem; }
+.wire-fields button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .4rem; align-items: center; text-align: left; padding: .45rem .5rem; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.wire-fields button[aria-pressed="true"] { border-color: var(--gold); background: var(--active); }
+.wire-field-range, .wire-status { color: var(--muted); font: .72rem var(--mono); }
+.wire-fields [data-committed="true"] .wire-status { color: var(--gold); }
+.wire-pagination { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .3rem; margin-top: .5rem; color: var(--muted); font-size: .82rem; }
+.preimage { margin: .65rem 0; padding: .75rem; border: 1px solid var(--edge); background: var(--inset); border-radius: .4rem; }
+.preimage summary { cursor: pointer; }
+.preimage .copy-value { font: .82rem var(--mono); overflow-wrap: anywhere; }

@@ -13,7 +13,7 @@ A Bitcoin protocol toolkit in Rust. The transaction inspector decodes legacy and
 
 ## Download
 
-Get the Windows x64 ZIP from [GitHub Releases](https://github.com/ahmershahdev/sighashlab/releases/latest). Extract it, run `Start-SighashLab.cmd`, and open http://127.0.0.1:4173. The bundle includes the server and compiled frontend.
+Choose a Windows x64, Linux x64, or macOS bundle from [GitHub Releases](https://github.com/ahmershahdev/sighashlab/releases/latest). Extract the archive and run `Start-SighashLab.cmd` on Windows or `./start-sighashlab` on Linux and macOS. Open http://127.0.0.1:4173 and leave the launcher running. Every bundle includes the server and compiled frontend.
 
 See the [wiki](https://github.com/ahmershahdev/sighashlab/wiki) for the workbench guide. To reproduce the Windows bundle, run `powershell -File scripts/package-windows.ps1` with Rust and Node.js installed.
 
@@ -36,6 +36,18 @@ The CLI also decodes raw hex with `cargo run --locked -- <transaction-hex>`. The
 Use the browser's installation menu to open the workbench in a standalone desktop window. The installed app uses the local Rust server, so start it before opening the app.
 
 Local builds request no indexing. For an approved public HTTPS origin, set `SIGHASHLAB_PUBLIC_URL` before building to generate the canonical link and absolute social preview URLs. This setting changes metadata only. The local server remains restricted to loopback and is not a public hosting setup.
+
+## Sighash explainer
+
+Decode a transaction and choose a field in **Transaction bytes** to see its half-open wire range and highlight its bytes. For **Calculate signature hash**, choose an algorithm, input, and sighash mode. After the first calculation, selecting another preset recalculates the digest and updates the commitment labels. Custom values can be entered manually.
+
+Expand **Sighash preimage** to copy the exact input bytes. For Taproot, this includes the two tag hashes and the epoch byte. Legacy SINGLE without a matching output has a constant digest and no preimage. The byte map distinguishes original transaction fields from supplied scriptCode, spent outputs, and the optional annex.
+
+![SighashLab explainer showing the preimage, selected output bytes, and field commitments](docs/assets/sighash-explainer.png)
+
+## Release bundles
+
+Run `bash scripts/package-unix.sh` on Linux or macOS, or `powershell -File scripts/package-windows.ps1` on Windows. Archives and SHA-256 files go under `target/packages`. The Release bundles workflow builds Linux x64, macOS Apple Silicon, macOS Intel, and Windows x64 artifacts. A published GitHub release with a matching version tag receives the archives automatically.
 
 ## Verification
 

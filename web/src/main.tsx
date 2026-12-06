@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { signedExample } from './signedExample';
+import { ByteMap, type WireLayout } from './ByteMap';
 import './style.css';
 
 const transactionExample = '01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000';
@@ -34,7 +35,7 @@ type Mode = 'transaction' | 'block' | 'template';
 type Operation = 'decode' | 'digest' | 'verify';
 type Input = { txid: string; vout: number; sequence: number; script: string; witness: string[] };
 type Output = { value: string; script: string };
-type Transaction = { version: number; lockTime: number; size: number; hasWitness: boolean; inputs: Input[]; outputs: Output[]; digest: string | null; verified: number | null };
+type Transaction = { version: number; lockTime: number; size: number; hasWitness: boolean; inputs: Input[]; outputs: Output[]; digest: string | null; verified: number | null; rawHex: string; layout: WireLayout | null; explanation: { preimage: string | null; hashFunction: string } | null };
 type Block = { version: number; previousBlock: string; merkleRoot: string; time: number; bits: number; nonce: number; transactions: number };
 type Template = { transactions: string[]; fee: string; weight: number };
 type Result = { mode: 'transaction'; data: Transaction } | { mode: 'block'; data: Block } | { mode: 'template'; data: Template };
@@ -49,10 +50,10 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <div className="field"><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-function CopyValue({ value }: { value: string }) {
+function CopyValue({ value, copyLabel = 'Copy value' }: { value: string; copyLabel?: string }) {
   const [message, setMessage] = useState('');
-  return <div className="copy-value"><span>{value}</span>
-    <button type="button" className="quiet" aria-label="Copy value" onClick={async () => {
+  return <div className="copy-value"><span>{value.length > 1536 ? value.slice(0, 1536) + '…' : value}</span>
+    <button type="button" className="quiet" aria-label={copyLabel} onClick={async () => {
       try { await navigator.clipboard.writeText(value); setMessage('Copied'); }
       catch { setMessage('Select the value to copy it.'); }
     }}>Copy</button>
@@ -84,7 +85,11 @@ function integer(text: string, name: string, maximum: number) {
   return value;
 }
 
-function Results({ result }: { result: Result }) {
+function Results({ result, selectedField, setSelectedField }: {
+  result: Result;
+  selectedField: number;
+  setSelectedField: (index: number) => void;
+}) {
   if (result.mode === 'block') {
     const block = result.data;
     return <dl className="facts">
@@ -106,6 +111,16 @@ function Results({ result }: { result: Result }) {
   return <>
     <dl className="facts"><Field label="Encoding">{tx.hasWitness ? 'SegWit' : 'Legacy'}</Field><Field label="Version">{tx.version}</Field><Field label="Lock time">{tx.lockTime}</Field><Field label="Size">{tx.size} bytes</Field></dl>
     {tx.digest && <dl className="digest"><Field label="Signature hash"><CopyValue key={tx.digest} value={tx.digest} /></Field></dl>}
+    {tx.explanation && <details className="preimage">
+      <summary>Sighash preimage</summary>
+      {tx.explanation.preimage === null ? <p>Legacy SINGLE with no matching output returns the historical constant digest. There is no preimage.</p> : <>
+        <p>{tx.explanation.hashFunction === 'tagged_sha256'
+          ? 'Tagged SHA-256 input, including the two TapSighash tag hashes and the epoch byte.'
+          : 'Input bytes for the first of two SHA-256 rounds.'}</p>
+        <CopyValue key={tx.explanation.preimage} value={tx.explanation.preimage} copyLabel="Copy preimage" />
+      </>}
+    </details>}
+    {tx.layout && <ByteMap layout={tx.layout} rawHex={tx.rawHex} selected={selectedField} setSelected={setSelectedField} />}
     {tx.verified !== null && <p className="verified" role="status">{tx.verified} input{tx.verified === 1 ? '' : 's'} verified</p>}
     <div className="result-columns">
       <div><h3>Inputs <span>{tx.inputs.length}</span></h3>{tx.inputs.map((input, index) => <article key={index}>
@@ -132,6 +147,8 @@ function App() {
   const [mode, setMode] = useState<Mode>('transaction');
   const [operation, setOperation] = useState<Operation>('decode');
   const [kind, setKind] = useState('legacy');
+  const [hashMode, setHashMode] = useState('0x01');
+  const [selectedField, setSelectedField] = useState(0);
   const [prevouts, setPrevouts] = useState('');
   const [drafts, setDrafts] = useState({ transaction: '', block: '', template: '' });
   const [result, setResult] = useState<Result | null>(null);
@@ -144,6 +161,7 @@ function App() {
 
   function edit(value: string) {
     setDrafts(current => ({ ...current, [mode]: value }));
+    setSelectedField(0);
     setResult(null);
     setError('');
   }
@@ -163,10 +181,10 @@ function App() {
         if (!Array.isArray(candidates)) throw new Error('Candidate data must be a JSON array.');
         body = { template: { weight_limit: integer(get('weight'), 'Weight limit', 4_000_000), candidates } };
       } else {
-        body = { hex: drafts[mode].replace(/\s/g, ''), block: mode === 'block' };
+        body = { hex: drafts[mode].replace(/\s/g, ''), block: mode === 'block', explain: mode === 'transaction' };
         if (mode === 'transaction' && operation === 'verify') body.verify = outputs(get('prevouts'));
         if (mode === 'transaction' && operation === 'digest') {
-          const fields = { kind, index: integer(get('index'), 'Input index', 0xffffffff), hash_type: integer(get('hashType'), 'Hash type', kind === 'taproot' ? 255 : 0xffffffff) };
+          const fields = { kind, index: integer(get('index'), 'Input index', 0xffffffff), hash_type: integer(get('hashMode') === 'custom' ? get('hashType') : get('hashMode'), 'Hash type', kind === 'taproot' ? 255 : 0xffffffff) };
           body.digest = kind === 'taproot' ? { ...fields, prevouts: outputs(get('prevouts')), annex: get('annex') || null } :
             { ...fields, script: get('script'), value: get('value') };
         }
@@ -174,7 +192,8 @@ function App() {
       const response = await fetch('/api/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'SighashLab could not complete the request.');
-      setResult({ mode, data });
+      if (mode === 'transaction') setResult({ mode, data: { ...data, rawHex: body.hex } });
+      else setResult({ mode, data });
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -220,10 +239,22 @@ function App() {
               <option value="decode">Decode fields</option><option value="digest">Calculate signature hash</option><option value="verify">Verify input signatures</option>
             </select></label>}
             {mode === 'transaction' && operation === 'digest' && <><div className="options">
-              <label>Algorithm<select value={kind} onChange={event => setKind(event.target.value)}><option value="legacy">Legacy</option><option value="segwit">SegWit v0</option><option value="taproot">Taproot key path</option></select></label>
+              <label>Algorithm<select value={kind} onChange={event => { setKind(event.target.value); setHashMode(event.target.value === 'taproot' ? '0x00' : '0x01'); }}><option value="legacy">Legacy</option><option value="segwit">SegWit v0</option><option value="taproot">Taproot key path</option></select></label>
               <label>Input index<input name="index" inputMode="numeric" defaultValue="0" required /></label>
-              <label>Hash type<input name="hashType" key={kind} defaultValue={kind === 'taproot' ? '0x00' : '0x01'} required /></label>
+              <label>Sighash mode<select name="hashMode" value={hashMode} onChange={event => {
+                const mode = event.target.value;
+                setHashMode(mode);
+                if (mode !== 'custom' && result?.mode === 'transaction' && result.data.digest) {
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}>
+                {kind === 'taproot' && <option value="0x00">DEFAULT</option>}
+                <option value="0x01">ALL</option><option value="0x02">NONE</option><option value="0x03">SINGLE</option>
+                <option value="0x81">ALL | ANYONECANPAY</option><option value="0x82">NONE | ANYONECANPAY</option><option value="0x83">SINGLE | ANYONECANPAY</option>
+                <option value="custom">Custom</option>
+              </select></label>
             </div>
+              {hashMode === 'custom' && <label>Hash type<input name="hashType" placeholder="0x01" required /></label>}
               {kind === 'taproot' ? <label key="annex">Annex hex (optional)<input name="annex" spellCheck={false} /></label> :
                 <label key="script">scriptCode hex<input name="script" spellCheck={false} /></label>}
               {kind === 'segwit' && <label>Spent output value (satoshis)<input name="value" inputMode="numeric" required /></label>}
@@ -239,7 +270,7 @@ function App() {
       </section>
       <section className="panel results" aria-labelledby="results-title" aria-busy={busy}>
         <div className="panel-heading"><h2 id="results-title">Results</h2></div>
-        {result ? <Results result={result} /> : <p className="empty" role="status">{busy ? 'Processing input…' : 'Results appear here after you run a tool.'}</p>}
+        {result ? <Results result={result} selectedField={selectedField} setSelectedField={setSelectedField} /> : <p className="empty" role="status">{busy ? 'Processing input…' : 'Results appear here after you run a tool.'}</p>}
       </section>
     </div>
   </main>;
