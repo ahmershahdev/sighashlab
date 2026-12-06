@@ -326,6 +326,7 @@ pub fn explain_taproot_key_path(
     hash_type: u8,
     annex: Option<&[u8]>,
 ) -> Result<SignatureHash, &'static str> {
+    let wire_index = u32::try_from(index).map_err(|_| "input index out of range")?;
     let input = tx.inputs.get(index).ok_or("input index out of range")?;
     if prevouts.len() != tx.inputs.len() {
         return Err("expected one spent output per input");
@@ -370,11 +371,7 @@ pub fn explain_taproot_key_path(
         output_bytes(&prevouts[index], &mut message);
         message.extend(input.sequence.to_le_bytes());
     } else {
-        message.extend(
-            u32::try_from(index)
-                .map_err(|_| "input index out of range")?
-                .to_le_bytes(),
-        );
+        message.extend(wire_index.to_le_bytes());
     }
     if let Some(annex) = annex {
         let mut bytes = Vec::new();
@@ -403,4 +400,42 @@ pub fn explain_taproot_key_path(
         index,
         mode,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compact_size, strip_code_separators};
+
+    #[test]
+    fn compact_sizes_use_the_smallest_wire_encoding() {
+        let cases = [
+            (0xfc, &[0xfc][..]),
+            (0xfd, &[0xfd, 0xfd, 0]),
+            (0xffff, &[0xfd, 0xff, 0xff]),
+            (0x1_0000, &[0xfe, 0, 0, 1, 0]),
+            (0xffff_ffff, &[0xfe, 0xff, 0xff, 0xff, 0xff]),
+        ];
+        #[cfg(target_pointer_width = "64")]
+        let cases = cases
+            .into_iter()
+            .chain([(0x1_0000_0000, &[0xff, 0, 0, 0, 0, 1, 0, 0, 0][..])]);
+        for (value, expected) in cases {
+            let mut encoded = Vec::new();
+            compact_size(value, &mut encoded);
+            assert_eq!(encoded, expected);
+        }
+    }
+
+    #[test]
+    fn code_separators_inside_pushes_and_malformed_tails_are_preserved() {
+        for tail in [&[77, 1][..], &[76, 2, 0xab]] {
+            let mut script = vec![
+                0xab, 1, 0xab, 76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab, 0xab,
+            ];
+            script.extend(tail);
+            let mut expected = vec![1, 0xab, 76, 1, 0xab, 77, 1, 0, 0xab, 78, 1, 0, 0, 0, 0xab];
+            expected.extend(tail);
+            assert_eq!(strip_code_separators(&script), expected);
+        }
+    }
 }

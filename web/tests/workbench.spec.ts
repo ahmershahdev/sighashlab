@@ -266,3 +266,85 @@ test('byte map paginates and represents zero-length fields without inventing byt
   await page.getByRole('button', { name: 'Previous fields' }).click();
   await expect(empty).toBeVisible();
 });
+
+test('keeps the transaction readable when the byte map has no fields', async ({ page }) => {
+  await page.route('**/api/inspect', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), layout: { fields: [], truncated: false } } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('50,000 sat')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Transaction bytes' })).toHaveCount(0);
+});
+
+test('explains the legacy SINGLE constant and previews long preimages', async ({ page }) => {
+  const input = (txid: string) => txid.repeat(32) + '020000000151ffffffff';
+  const raw = '0100000002' + input('11') + input('22') + '0150c3000000000000015100000000';
+  await page.goto('/');
+  await page.getByLabel('Operation').selectOption('digest');
+  await page.getByLabel('Raw transaction hex').fill(raw);
+  await page.getByLabel('Input index').fill('1');
+  const mode = page.getByLabel('Sighash mode');
+  const calculate = page.getByRole('button', { name: 'Calculate digest' });
+  await mode.selectOption('custom');
+  await page.getByLabel('Hash type', { exact: true }).fill('0x03');
+  await calculate.click();
+  await expect(page.locator('.digest')).toContainText('01' + '00'.repeat(31));
+  await page.getByText('Sighash preimage', { exact: true }).click();
+  await expect(page.getByText('There is no preimage.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy preimage' })).toHaveCount(0);
+
+  await page.getByLabel('scriptCode hex').fill('51'.repeat(800));
+  await mode.selectOption('0x01');
+  await calculate.click();
+  await page.getByText('Sighash preimage', { exact: true }).click();
+  await expect(page.locator('.preimage .copy-value > span').first()).toHaveText(/^[\da-f]{1536}\u2026$/);
+});
+
+test('reports a capped byte map without dropping decoded witness items', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Load example' }).click();
+  const raw = page.getByLabel('Raw transaction hex');
+  const example = await raw.inputValue();
+  await raw.fill(example.slice(0, 8) + '0001' + example.slice(8, -8) +
+    'fd0410' + '00'.repeat(4100) + example.slice(-8));
+  await page.getByRole('button', { name: 'Decode transaction' }).click();
+  await expect(page.getByText('The byte map shows the first 4,096 fields.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Empty item', { exact: true })).toHaveCount(4100);
+});
+
+for (const width of [320, 390, 768, 1024, 1440]) {
+  test(`sighash workbench fits a ${width}px viewport`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto('/');
+    await page.getByLabel('Operation').selectOption('digest');
+    await page.getByRole('button', { name: 'Load example' }).click();
+    const sighashMode = page.getByRole('combobox', { name: 'Sighash mode' });
+    await sighashMode.selectOption('0x83');
+    expect(await sighashMode.evaluate((select: HTMLSelectElement) => {
+      const style = getComputedStyle(select);
+      const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = `${style.fontSize} ${style.fontFamily}`;
+      return context.measureText(select.selectedOptions[0].label).width <= available;
+    })).toBe(true);
+    await page.getByRole('button', { name: 'Calculate digest' }).click();
+    await page.getByRole('button', { name: 'Output 0 / Value', exact: true }).click();
+    await page.getByText('Sighash preimage', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Copy preimage', exact: true })).toBeVisible();
+
+    await expect(page.locator('.workspace')).toHaveCSS(
+      'grid-template-columns',
+      width <= 825 ? /^[\d.]+px$/ : /^[\d.]+px [\d.]+px$/,
+    );
+    const overflowing = await page.locator(
+      '.masthead, .workspace, .panel, .wire-fields button, .wire-preview, .preimage',
+    ).evaluateAll(elements => elements
+      .filter(element => element.scrollWidth > element.clientWidth + 1)
+      .map(element => element.className || element.getAttribute('aria-label')));
+    expect(overflowing).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}

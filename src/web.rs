@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sighashlab::{parse_transaction, parse_transaction_with_layout, sighash, TxOut, WireField};
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, path::Path, sync::Arc};
 use tiny_http::{Header, Method, Response, Server};
 
 #[derive(Deserialize)]
@@ -259,16 +259,32 @@ fn inspect(body: &str) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new("web/dist");
-    if !root.join("index.html").is_file() {
-        return Err("build the visualiser first with npm --prefix web run build".into());
+    WorkbenchServer::bind(Path::new("web/dist"), "127.0.0.1:4173").map(WorkbenchServer::run)
+}
+
+struct WorkbenchServer<'a> {
+    listener: Arc<Server>,
+    root: &'a Path,
+}
+
+impl<'a> WorkbenchServer<'a> {
+    fn bind(root: &'a Path, address: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        if !root.join("index.html").is_file() {
+            return Err("build the visualiser first with npm --prefix web run build".into());
+        }
+        let listener = Server::http(address).map_err(|error| error.to_string())?;
+        println!("SighashLab is running at http://{}", listener.server_addr());
+        Ok(Self {
+            listener: Arc::new(listener),
+            root,
+        })
     }
-    let server = Server::http("127.0.0.1:4173").map_err(|error| error.to_string())?;
-    println!("SighashLab is running at http://127.0.0.1:4173");
-    for request in server.incoming_requests() {
-        respond(request, root);
+
+    fn run(self) {
+        for request in self.listener.incoming_requests() {
+            respond(request, self.root);
+        }
     }
-    Ok(())
 }
 
 fn respond(mut request: tiny_http::Request, root: &Path) {
@@ -400,6 +416,8 @@ mod tests {
     fn local_http_routes_and_security_policy() {
         let cases: &[(&str, &str, &str, &[u8], u16)] = &[
             ("GET", "/favicon.svg", "", b"", 200),
+            ("GET", "/apple-touch-icon.png", "", b"", 200),
+            ("GET", "/", "", b"", 404),
             ("HEAD", "/manifest.webmanifest", "", b"", 200),
             ("GET", "/llms.txt", "", b"", 200),
             ("GET", "/icon-192.png", "", b"", 200),
@@ -413,6 +431,13 @@ mod tests {
                 "Origin: https://outside.example\r\n",
                 b"{}",
                 403,
+            ),
+            (
+                "POST",
+                "/api/inspect",
+                "Sec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\n",
+                b"{}",
+                400,
             ),
             (
                 "POST",
@@ -450,26 +475,33 @@ mod tests {
                 200,
             ),
         ];
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let address = server.server_addr().to_ip().unwrap();
+        let missing_build = WorkbenchServer::bind(Path::new("web/public"), "127.0.0.1:0");
+        assert!(
+            matches!(missing_build, Err(error) if error.to_string().contains("build the visualiser first"))
+        );
+        let server = WorkbenchServer::bind(Path::new("web"), "127.0.0.1:0").unwrap();
+        let address = server.listener.server_addr().to_ip().unwrap();
+        let address_in_use = address.to_string();
+        assert!(WorkbenchServer::bind(Path::new("web"), &address_in_use).is_err());
+        let listener = Arc::clone(&server.listener);
         let worker = thread::spawn(move || {
-            for _ in 0..cases.len() + 1 {
-                let request = server
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap()
-                    .unwrap();
-                respond(request, Path::new("web/public"));
+            WorkbenchServer {
+                root: Path::new("web/public"),
+                ..server
             }
+            .run()
         });
         let issue = |method: &str, path: &str, host: &str, headers: &str, body: &[u8]| {
             let mut stream = TcpStream::connect(address).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
+                .set_read_timeout(Some(Duration::from_secs(30)))
                 .unwrap();
             write!(stream, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n", body.len()).unwrap();
             stream.write_all(body).unwrap();
             let mut response = Vec::new();
-            stream.read_to_end(&mut response).unwrap();
+            stream
+                .read_to_end(&mut response)
+                .expect("read the complete HTTP response");
             String::from_utf8_lossy(&response).into_owned()
         };
         for &(method, path, headers, body, status) in cases {
@@ -482,32 +514,169 @@ mod tests {
         }
         let response = issue("GET", "/", "outside.example", "", b"");
         assert!(response.starts_with("HTTP/1.1 403 "));
+        let response = issue(
+            "POST",
+            "/api/inspect",
+            "localhost:4173",
+            "Content-Type: application/json\r\n",
+            &vec![b' '; 12_000_001],
+        );
+        listener.unblock();
         worker.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 413 "));
     }
 
     #[test]
     fn api_routes_process_valid_signature_and_digest_requests() {
         let fixture: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/regtest-spends.json")).unwrap();
-        for request in fixture {
+        assert_eq!(fixture.len(), 3);
+        for (index, request) in fixture.into_iter().enumerate() {
             let parsed = inspect(&request.to_string()).unwrap();
             assert_eq!(parsed["verified"], 1);
             let tx_hex = request["hex"].as_str().unwrap();
             let spent = &request["verify"][0];
             let prev_script = spent["script"].as_str().unwrap();
-            let request = match prev_script.get(..4) {
-                Some("76a9") => {
-                    json!({"kind":"legacy","index":0,"hash_type":1,"script":prev_script})
-                }
-                Some("0014") => json!({"kind":"segwit","index":0,"hash_type":1,
+            let digests = [
+                json!({"kind":"legacy","index":0,"hash_type":1,"script":prev_script}),
+                json!({"kind":"segwit","index":0,"hash_type":1,
                     "script":format!("76a914{}88ac", &prev_script[4..]),"value":spent["value"]}),
-                Some("5120") => {
-                    json!({"kind":"taproot","index":0,"hash_type":0,"prevouts":[spent]})
-                }
-                _ => panic!("unexpected fixture type"),
-            };
-            let result = inspect(&json!({"hex":tx_hex,"digest":request}).to_string()).unwrap();
+                json!({"kind":"taproot","index":0,"hash_type":0,"prevouts":[spent],"annex":"50"}),
+            ];
+            let digest = &digests[index];
+            let result =
+                inspect(&json!({"hex":tx_hex,"digest":digest,"explain":true}).to_string()).unwrap();
             assert_eq!(result["digest"].as_str().unwrap().len(), 64);
+            assert!(result["explanation"]["preimage"].is_string());
+            assert_eq!(result["layout"]["fields"][0]["committed"], true);
         }
+    }
+
+    #[test]
+    fn api_reports_invalid_signature_and_digest_requests() {
+        let tx = "01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000";
+        let previous = json!({"value":"75000","script":"51"});
+        let cases = [
+            (json!({"verify":[]}), "expected one spent output per input"),
+            (
+                json!({"digest":{"kind":"legacy","index":1,"script":"51","hash_type":1}}),
+                "input index out of range",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":1,"script":"51","value":"75000","hash_type":1}}),
+                "input index out of range",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[previous],"hash_type":0,"annex":"51"}}),
+                "invalid annex prefix",
+            ),
+        ];
+        for (mut request, expected) in cases {
+            request["hex"] = json!(tx);
+            assert_eq!(
+                inspect(&request.to_string()).unwrap_err().to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn api_rejects_malformed_hex_and_spent_output_data() {
+        let tx = "01000000011111111111111111111111111111111111111111111111111111111111111111020000000151ffffffff0150c3000000000000015100000000";
+        assert!(inspect(r#"{"hex":"gg"}"#).is_err());
+        assert!(inspect(r#"{"hex":"00","explain":true}"#).is_err());
+        let cases = [
+            (
+                json!({"verify":[{"value":"x","script":"51"}]}),
+                "invalid digit",
+            ),
+            (
+                json!({"verify":[{"value":"1","script":"gg"}]}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"legacy","index":0,"script":"gg","hash_type":1}}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":0,"script":"gg","value":"1","hash_type":1}}),
+                "Invalid character",
+            ),
+            (
+                json!({"digest":{"kind":"segwit","index":0,"script":"51","value":"x","hash_type":1}}),
+                "invalid digit",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[{"value":"x","script":"51"}],"hash_type":0}}),
+                "invalid digit",
+            ),
+            (
+                json!({"digest":{"kind":"taproot","index":0,"prevouts":[{"value":"1","script":"51"}],"hash_type":0,"annex":"gg"}}),
+                "Invalid character",
+            ),
+        ];
+        for (mut request, expected) in cases {
+            request["hex"] = json!(tx);
+            assert!(inspect(&request.to_string())
+                .unwrap_err()
+                .to_string()
+                .contains(expected));
+        }
+    }
+
+    #[test]
+    fn api_decodes_a_block_header_and_checks_template_candidates() {
+        let header = concat!(
+            "01000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a",
+            "29ab5f49ffff001d1dac2b7c00",
+        );
+        let block = inspect(&json!({"block":true,"hex":header}).to_string()).unwrap();
+        assert_eq!(block["previousBlock"], "00".repeat(32));
+        assert_eq!(
+            block["merkleRoot"],
+            "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
+        );
+        assert_eq!(block["time"], 1_231_006_505);
+        assert_eq!(block["transactions"], 0);
+
+        let parent_id = "11".repeat(32);
+        let child_id = "22".repeat(32);
+        let parent = json!({"txid":parent_id,"fee":200,"weight":400,"parents":[]});
+        let child = json!({"txid":child_id,"fee":2000,"weight":400,"parents":[parent_id]});
+        let build = |candidates: Vec<Value>| {
+            inspect(&json!({"template":{"weight_limit":800,"candidates":candidates}}).to_string())
+        };
+        let package = build(vec![child.clone(), parent.clone()]).unwrap();
+        assert_eq!(package["transactions"], json!([parent_id, child_id]));
+        assert_eq!(package["fee"], "2200");
+        assert_eq!(package["weight"], 800);
+
+        for candidates in [
+            vec![parent; 257],
+            vec![json!({"txid":child_id,"fee":1,"weight":1,"parents":vec![parent_id;65]})],
+        ] {
+            assert!(build(candidates)
+                .unwrap_err()
+                .to_string()
+                .contains("at most 256"));
+        }
+        let mut invalid = child;
+        invalid["txid"] = json!("11");
+        assert_eq!(
+            build(vec![invalid]).unwrap_err().to_string(),
+            "expected a 32-byte transaction ID"
+        );
+        let invalid_parent = json!({"txid":child_id,"fee":1,"weight":1,"parents":["gg"]});
+        assert!(build(vec![invalid_parent])
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid character"));
+        let zero_weight = json!({"txid":child_id,"fee":1,"weight":0,"parents":[]});
+        assert!(build(vec![zero_weight])
+            .unwrap_err()
+            .to_string()
+            .contains("ZeroWeight"));
     }
 }
