@@ -7,6 +7,8 @@
 [![CI](https://github.com/ahmershahdev/sighashlab/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/ahmershahdev/sighashlab/actions/workflows/check.yml)
 [![Latest release](https://img.shields.io/github/v/release/ahmershahdev/sighashlab)](https://github.com/ahmershahdev/sighashlab/releases/latest)
 
+[Project page](https://ahmershah.dev/projects/sighashlab) · [Walkthrough video](https://ahmershah.dev/projects/sighashlab/walkthrough-720.mp4) · [Case study](https://ahmershah.dev/blogs/sighashlab-case-study-bitcoin-protocol-workbench-in-rust) · [Article: What your Bitcoin signature actually signs](https://ahmershah.dev/blogs/what-your-bitcoin-signature-actually-signs)
+
 A Bitcoin protocol toolkit in Rust. The transaction inspector decodes legacy and witness transactions and calculates legacy, SegWit v0 (BIP 143), and Taproot key path (BIP 341) signature hashes.
 
 ![Transaction workspace showing the decoded transaction](docs/assets/transaction-workbench.png)
